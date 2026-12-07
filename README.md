@@ -18,9 +18,9 @@ Two artifacts are produced and published independently as distfiles attached to
 the same build-support release:
 
 - **[npm dependency cache](#npm-dependency-cache)** — lockfiles, a minimal npm
-  cache containing the dependency tarballs, lifecycle-script approvals, and the
-  FreeBSD-specific `@yao-pkg/pkg-fetch` patch needed for the offline npm
-  installs.
+  cache containing the dependency tarballs, lifecycle-script approvals, and a
+  composite Node source patch (the `@yao-pkg/pkg-fetch` Node patch plus the
+  FreeBSD `www/node<major>` patches) used when the port compiles Node itself.
 - **[SDKJS Marketplace plugin assets](#sdkjs-marketplace-plugin-assets)** — a
   limited archive of the Marketplace plugin bridge and SDKJS compatibility assets,
   sourced separately from the DocumentServer release because they are maintained
@@ -85,7 +85,7 @@ DocumentServer build with `--offline`, on FreeBSD, for both `amd64` and
 | `yao-pkg-package-amd64.json` / `yao-pkg-package-aarch64.json` | `package.json` for the `@yao-pkg/pkg` install, per architecture |
 | `yao-pkg-npm-package-lock-amd64.json` / `yao-pkg-npm-package-lock-aarch64.json` | `package-lock.json` for the `@yao-pkg/pkg` install, per architecture |
 | `npm-allow-scripts.txt` | The lifecycle-script approval table: which directories may run install scripts for which packages, and why |
-| `extra-patch-pkg-fetch_patches_node.v*.patch` | Composite `patch-package` patch for `@yao-pkg/pkg-fetch`: the selected pkg-fetch Node patch (exact, or the closest one that applies cleanly), a `patches.json` entry for the FreeBSD Node version, and the FreeBSD ports-tree Node patches appended |
+| `extra-patch-node.v<version>.patch` | Composite Node source patch, applied with `patch -p1` at the root of the extracted Node source tarball: the selected pkg-fetch Node patch (exact, or the closest one that applies cleanly) followed by every FreeBSD ports-tree `www/node<major>/files/patch-*`. Only the current Node version's file is kept in the repository |
 | `.github/workflows/build-npm-cache.yml` | The workflow that produces all of the above |
 
 `yao-pkg` is deliberately **not** nested inside `package-locks/`: it has two
@@ -101,7 +101,7 @@ The release tarball (attached to each GitHub Release) additionally contains:
 | Path | Description |
 |------|-------------|
 | `_cacache/` | The npm cache directory (`content-v2` tarballs + `index-v5` metadata) |
-| `build-info.txt` | Exact versions of Node, npm, `@yao-pkg/pkg`, `@yao-pkg/pkg-fetch`, plus which pkg-fetch Node patch was selected, how it was classified (`exact`, `nearest-lower`, `nearest-higher`), and the pkg-fetch commit it came from |
+| `build-info.txt` | Exact versions of Node, npm, `@yao-pkg/pkg`, `@yao-pkg/pkg-fetch`, plus which pkg-fetch Node patch was selected, how it was classified (`exact`, `nearest-lower`, `nearest-higher`), the pkg-fetch commit it came from, the composite patch name, the Node source tarball SHA256, and how many hunks needed fuzz |
 
 ---
 
@@ -169,8 +169,8 @@ build, and included in the release tarball for auditability):
 To approve a newly-surfaced script, add a line to the `APPROVE_MAP` heredoc in
 the *"Audit and approve npm lifecycle scripts"* step of the workflow.
 
-Every `npm install` this workflow runs — Phase 1, Phase 2, the smoke test, and
-the pkg-fetch patch generation probe installs — passes `--ignore-scripts`, so
+Every `npm install` this workflow runs — Phase 1, Phase 2, the smoke test,
+and the published-pkg-fetch probe install — passes `--ignore-scripts`, so
 no install script from any dependency ever executes on the GitHub-hosted
 runner. That flag has nothing to do with the runner not being trusted with
 *this particular* code; it's there because the runner's only job is producing
@@ -207,6 +207,13 @@ between the two.
 
 ### How the pkg-fetch patch is selected
 
+The port compiles Node directly from the official source tarball rather than
+letting `@yao-pkg/pkg-fetch` build it, and the resulting binary is then used by
+`@yao-pkg/pkg` as its base. pkg-fetch is therefore used only as the **source of
+the Node patch** that adds pkg's virtual file system support. Nothing inside
+pkg-fetch is modified: there is no `patches.json` edit and no `patch-package`
+step.
+
 pkg-fetch renames `node.vX.Y.Z.cpp.patch` on every Node bump, so older patches
 disappear from `HEAD` but remain in git history. The workflow uses both sources
 and lets **trial application against the real Node source** decide which patch
@@ -214,8 +221,11 @@ to use, rather than trusting version numbers alone.
 
 **1. Preflight — FreeBSD patches alone.**
 The `files/patch-*` files from `www/node<major>` in the ports tree are
-dry-run against the Node source for `FREEBSD_NODE_VER`, independent of any
-pkg-fetch patch. Each is reported as `OK`, `OK (fuzz)`, or `FAIL`. Because
+applied in order to a pristine copy of the Node source for `FREEBSD_NODE_VER`,
+independent of any pkg-fetch patch. Each is dry-run first and then really
+applied, so a patch that touches a file already changed by an earlier one sees
+that change, as it does in the ports framework. Each is reported as `OK`,
+`OK (fuzz)`, or `FAIL`. Because
 these patches are the same regardless of which pkg-fetch patch is chosen, a
 failure here is reported directly instead of being mistaken for a pkg-fetch
 problem.
@@ -241,27 +251,25 @@ is the most likely to still apply.
 
 **4. Trial-apply each candidate.**
 For each candidate, the pkg-fetch Node patch is combined with the FreeBSD patches
-(exactly as they will ship) and `patch --dry-run -p1` is run against the downloaded
-Node source tarball for `FREEBSD_NODE_VER`. **The first candidate that applies
-cleanly wins.** If none apply, the build fails and prints the relevant failure
-output for every candidate.
+(exactly as they will ship) and **really applied** to a freshly extracted copy of
+the Node source tarball for `FREEBSD_NODE_VER`, using the same flags as the port:
+`patch -N -p1` at default fuzz. **The first candidate that applies cleanly wins.**
+If none apply, the build fails and prints the relevant failure output for every
+candidate.
 
 Trial application deliberately uses `patch`'s **default fuzz**, not
 `--fuzz=0`. The FreeBSD ports framework applies port patches with default fuzz,
 and port patches are routinely a few lines out of position against newer
 sources; a stricter check here would reject patches that the actual port
 build accepts. Line-offset notices (`succeeded at N (offset M lines)`) are
-normal and expected.
+normal and expected. Because default fuzz can also accept a hunk whose context
+only loosely matches, the workflow counts hunks that needed fuzz, emits a
+`::warning::` annotation if there are any, and records the count (`FUZZ_HUNKS`).
 
-**5. Install the winner and record how it was chosen.**
-The selected patch is installed into the released `pkg-fetch` package under the
-FreeBSD version's name, `node.v<FREEBSD_NODE_VER>.cpp.patch`, regardless of which
-Node version it was originally written for, so that pkg-fetch resolves it for the
-target version. `patches.json` is **not** replaced wholesale — only a
-`v<FREEBSD_NODE_VER>` entry mapping to that filename is added, preserving every
-other entry from the published release.
+The Node source tarball itself is downloaded from nodejs.org and verified
+against that release's `SHASUMS256.txt` before any patch is tried.
 
-The selection is classified as one of:
+**5. Classify the selection.**
 
 | Kind | Meaning |
 |------|---------|
@@ -270,26 +278,36 @@ The selection is classified as one of:
 | `nearest-higher` | The patch written for a higher Node version applied cleanly |
 
 Any result other than `exact` emits a GitHub Actions `::warning::` annotation.
+The selected patch keeps its original content regardless of which Node version
+it was written for.
 
 **6. Produce the single composite patch.**
-The FreeBSD ports patches are appended to the selected Node patch (with their
-`---`/`+++` paths prefixed with `node/` so they apply at `-p1`), and
-[`patch-package`](https://github.com/ds300/patch-package) generates **one** final
-patch containing the `patches.json` change, the target Node patch, and the
-FreeBSD additions:
+The selected pkg-fetch patch is written out verbatim, followed by the FreeBSD
+ports patches. Each FreeBSD patch's `---`/`+++` file headers are prefixed with
+`node/` (and `/dev/null` is left alone), which is the same path convention the
+pkg-fetch patch already uses (`--- node/deps/v8/include/v8-initialization.h`).
+Only real file headers are rewritten; hunk bodies are tracked by their `@@`
+line counts, so a removed line that merely begins with `-- ` is never mistaken
+for a header. The result is **one** file:
 
 ```
-extra-patch-pkg-fetch_patches_node.v<FREEBSD_NODE_VER>.patch
+extra-patch-node.v<FREEBSD_NODE_VER>.patch
 ```
 
-The FreeBSD port therefore needs only one extra-patch file. A separate step
-re-verifies the final installed patch against the Node source as a second gate.
+Every path in it resolves with **`-p1`** from the root of the extracted Node
+source tarball (`node-v<FREEBSD_NODE_VER>/`). It will *not* apply at `-p0`.
+
+The FreeBSD port therefore needs only one patch file. A separate step re-applies
+the exact file that will be committed and released to a fresh extraction of the
+Node tarball, with the port's own command line, and fails on any reject or if
+the patch changes no files.
 
 > **A clean apply is not proof of correctness.** `patch` only confirms that the
 > hunks fit; it cannot tell whether a `nearest-lower` or `nearest-higher` patch
-> is still semantically right for the target Node version. When a build reports
-> anything other than `exact`, smoke-test the resulting `pkg` binary in the jail
-> at least once before relying on it.
+> is still semantically right for the target Node version, and fuzzed hunks are
+> the least certain of all. When a build reports anything other than `exact`, or
+> any fuzzed hunks, smoke-test the resulting `pkg` binary in the jail at least
+> once before relying on it.
 
 ### What is recorded
 
@@ -306,6 +324,9 @@ include:
 | `PKG_FETCH_PATCH_VER` | The Node version the selected pkg-fetch patch was originally written for |
 | `PKG_FETCH_PATCH_KIND` | `exact`, `nearest-lower`, or `nearest-higher` |
 | `PKG_FETCH_PATCH_COMMIT` | The pkg-fetch commit the selected patch came from, or `published (pkg-fetch <version>)` |
+| `EXTRA_PATCH_NAME` | The composite patch file, `extra-patch-node.v<FREEBSD_NODE_VER>.patch` |
+| `NODE_TARBALL_SHA256` | SHA256 of `node-v<FREEBSD_NODE_VER>.tar.gz`, as verified against nodejs.org's `SHASUMS256.txt` |
+| `FUZZ_HUNKS` | Number of hunks in the composite patch that applied only with fuzz |
 
 Any cache can therefore be traced back to exactly which pkg-fetch source
 produced its patch, and whether that was a fallback.
@@ -318,16 +339,16 @@ in the ports tree — the workflow verifies both `node --version` and
 
 ## Triggering the workflow
 
-Go to **Actions → Build npm Cache (npm12 / package-lock) → Run workflow** and
+Go to **Actions → Build FreeBSD ONLYOFFICE cache → Run workflow** and
 fill in the inputs:
 
 | Input | Description | Default |
 |-------|-------------|---------|
-| `ds_version` | OnlyOffice DocumentServer `DISTVERSION` | `9.4.0` |
-| `ds_build` | DS build number | `129` |
+| `ds_version` | OnlyOffice DocumentServer `DISTVERSION` | `10.0.0` |
+| `ds_build` | DS build number | `169` |
 | `node_major` | Node.js major version — exact minor/patch resolved from the FreeBSD ports tree | `26` |
-| `npm_version` | npm version used in the Poudriere jail — must exactly match `www/npm-node<major>` in the ports tree | `12.0.2` |
-| `yao_pkg_ver` | `@yao-pkg/pkg` version — `@yao-pkg/pkg-fetch` and its published Node patch are resolved from this | `6.23.0` |
+| `npm_version` | npm version used in the Poudriere jail — must exactly match `www/npm-node<major>` in the ports tree | `12.2.3` |
+| `yao_pkg_ver` | `@yao-pkg/pkg` version — `@yao-pkg/pkg-fetch` and its published Node patch are resolved from this | `6.26.2` |
 | `publish_release` | Create a tag + GitHub Release + push the metadata commit. Uncheck for a metadata-only dry run — the tarball is still produced and attached as a workflow artifact instead | `true` (checked) |
 
 The workflow also runs automatically on `push: tags: v*`, in which case
@@ -340,14 +361,16 @@ The workflow fails fast, with a clear error, if:
 - the FreeBSD port patches do not apply to the target Node source even with
   default fuzz (reported independently of pkg-fetch),
 - no pkg-fetch patch candidate — exact, lower, or higher — applies cleanly
-  together with the FreeBSD patches,
+  together with the FreeBSD patches (really applied, not just dry-run),
 - the installed Node/npm don't exactly match what was requested,
-- the final generated pkg-fetch patch fails a dry-run against real Node source, or
+- the downloaded Node source tarball does not match nodejs.org's `SHASUMS256.txt`,
+- the final composite patch fails to apply to a fresh extraction of the Node
+  source (or applies but changes nothing, or leaves `.rej` files), or
 - any lifecycle script goes unapproved after the audit.
 
-When a non-exact pkg-fetch patch is used, the build succeeds but emits a warning
-annotation; this is intentional, since it is a real behavior change that should
-be reviewed.
+When a non-exact pkg-fetch patch is used, or any hunk of the composite patch
+needs fuzz, the build succeeds but emits a warning annotation; this is
+intentional, since both are real behavior changes that should be reviewed.
 
 ### What the workflow does, step by step
 
@@ -358,8 +381,9 @@ be reviewed.
    authoritative target.
 4. **Resolve the published pkg-fetch version** — installs `@yao-pkg/pkg` into a
    temp probe directory and reads which Node version its bundled `pkg-fetch`
-   actually has a patch for (`PUBLISHED_NODE_VER`). This is informational and
-   provides one of the candidates; it is not assumed to equal `FREEBSD_NODE_VER`.
+   actually has a patch for (`PUBLISHED_NODE_VER`), and stages that published
+   patch. It provides one of the candidates; it is not assumed to equal
+   `FREEBSD_NODE_VER`.
 5. **Install the exact target Node** (`FREEBSD_NODE_VER`), replacing the
    bootstrap version.
 6. **Install jail-matched npm** and verify both `node --version` and
@@ -368,16 +392,16 @@ be reviewed.
    DS release tag.
 8. **Create patches** — writes the inline `patch -p0` diffs applied to
    `server`, `server/DocService`, `server/Metrics`, and `web-apps/build`.
-9. **Generate the pkg-fetch FreeBSD patch** — copies the FreeBSD port patches,
-   downloads the Node source for `FREEBSD_NODE_VER`, preflights the FreeBSD
-   patches, gathers pkg-fetch candidates from the published release and git
-   history, trial-applies them (exact → nearest lower → nearest higher) with the
-   FreeBSD patches, installs the first that applies cleanly, adds the
-   `patches.json` entry, appends the FreeBSD patches, and produces one composite
-   patch via `patch-package`.
-10. **Verify the patch** — dry-run applies the final installed pkg-fetch Node patch
-    against the real Node source again, as a second gate on the `patch-package`
-    output.
+9. **Generate the composite Node source patch** — copies the FreeBSD port
+   patches, downloads and checksum-verifies the Node source for
+   `FREEBSD_NODE_VER`, preflights the FreeBSD patches (applied in order),
+   gathers pkg-fetch candidates from the published release and git history,
+   really applies them (exact → nearest lower → nearest higher) together with
+   the FreeBSD patches, and writes the first that applies cleanly, with the
+   FreeBSD patches appended, as `extra-patch-node.v<FREEBSD_NODE_VER>.patch`.
+10. **Verify the patch** — applies the final file to a fresh Node source
+    extraction with the port's own command line (`patch -N -s -p1`), as a
+    second gate.
 11. **Remove upstream lockfiles** — clears any `package-lock.json` or
     `npm-shrinkwrap.json` shipped upstream in every target directory, so Phase
     1 always generates fresh.
@@ -397,16 +421,18 @@ be reviewed.
     cache with `--offline`.
 17. **Report statistics** — file counts, cache size, tarball/packument split,
     lockfile/package.json counts, resolved versions, pkg-fetch selection.
-18. **Clean obsolete/stale artifacts** — removes old shrinkwrap-era files, any
-    `extra-patch-pkg-fetch_patches_node.v*.patch` for a Node version other than
-    the current one, and root-level `*-package.json` files left over from
+18. **Clean obsolete/stale artifacts** — removes old shrinkwrap-era files, every
+    `extra-patch-*.patch` other than the current composite patch (this includes
+    all files with the retired `extra-patch-pkg-fetch_patches_node.v*.patch`
+    naming, whatever their version, and `extra-patch-node.v*.patch` for any
+    other Node version), and root-level `*-package.json` files left over from
     earlier revisions of this workflow, from both the working tree and the git
     index.
 19. **Create the release tarball**, with a reproducible, sorted, stable-mtime
     layout for consistent `distinfo` hashes.
 20. **Commit metadata** — `package-locks/`, `npm-allow-scripts.txt`, the
-    current `extra-patch-*`, and the four yao-pkg root files; `git add -u`
-    picks up anything the cleanup step deleted.
+    current `extra-patch-node.v*.patch`, and the four yao-pkg root files;
+    `git add -u` picks up anything the cleanup step deleted.
 21. **Push, tag, and create the GitHub Release** — only when `publish_release`
     is checked (or on a tag push). Otherwise the tarball is uploaded as a
     workflow artifact instead, so dry runs still produce something to inspect.
@@ -436,7 +462,7 @@ be reviewed.
 ├── yao-pkg-npm-package-lock-amd64.json
 ├── yao-pkg-npm-package-lock-aarch64.json
 ├── npm-allow-scripts.txt
-├── extra-patch-pkg-fetch_patches_node.v*.patch
+├── extra-patch-node.v*.patch                  # composite Node source patch (apply with -p1)
 └── build-info.txt
 ```
 
@@ -599,10 +625,32 @@ one place the `allowScripts`-approved lifecycle scripts (`esbuild`, `sharp`,
 `gifsicle`, etc.) are actually meant to run, since their output is needed by
 the packaged software.
 
-The pkg-fetch extra-patch is applied to `yao-pkg/node_modules/@yao-pkg/pkg-fetch`
-and carries both the selected Node patch and the `patches.json` entry for the
-FreeBSD Node version, so pkg-fetch finds a patch for exactly the Node version the
-port builds.
+### Applying the Node patch
+
+The port compiles Node itself, so the composite patch is applied to the
+extracted Node source tree, not to anything inside `node_modules`:
+
+```makefile
+_NODE_WRKSRC=	${WRKDIR}/node-v${_PKGFETCH_NODE_VERSION}
+
+post-patch:
+	@cd ${_NODE_WRKSRC} && ${PATCH} -N -s -p1 -i \
+		${WRKDIR}/.npm/extra-patch-node.v${_PKGFETCH_NODE_VERSION}.patch
+```
+
+Notes:
+
+- **`-p1` is required.** Every path in the file starts with `node/`,
+  which `-p1` strips; without it `patch` reports `No file to patch`.
+- The file already contains the FreeBSD `www/node<major>/files/patch-*`
+  patches. Do not apply those separately to the same tree.
+- The patch was generated and verified against the official
+  `node-v<version>.tar.gz`; the `.tar.xz` the ports tree fetches has the same
+  contents. The tarball's SHA256 is in `build-info.txt`.
+- The patch only covers source changes. Configuring and building Node (done in
+  the port's pre-build phase) is the port's responsibility; the compiled binary
+  is then handed to `@yao-pkg/pkg` via the `PKG_NODE_PATH` environment
+  variable, so `@yao-pkg/pkg-fetch`'s own build code is never run or patched.
 
 Specify the `_PKGFETCH_NODE_VERSION` and `_NPM_CACHE_TAG` variables in the
 FreeBSD `www/onlyoffice-documentserver` Makefile, and ensure the version of

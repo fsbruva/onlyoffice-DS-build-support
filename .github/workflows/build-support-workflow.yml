@@ -78,24 +78,45 @@
 #
 # PKG-FETCH NODE VERSION HANDLING:
 #
+#   The port now compiles Node itself from the official source tarball
+#   (the result is then used by @yao-pkg/pkg as its base binary), so
+#   nothing under @yao-pkg/pkg-fetch is modified any more. pkg-fetch is
+#   used only as a SOURCE of the Node patch that adds pkg's virtual file
+#   system support:
+#
 #   FREEBSD_NODE_VER
 #       |
-#       +--== PUBLISHED_NODE_VER --> use published pkg-fetch patch
+#       +--== PUBLISHED_NODE_VER --> published pkg-fetch patch is a candidate
 #       |
-#       +--!= PUBLISHED_NODE_VER --> fetch pkg-fetch HEAD
-#                                      |
-#                                      +-- verify exact FREEBSD_NODE_VER patch
-#                                      +-- replace patches.json
-#                                      +-- add node.vFREEBSD_NODE_VER.cpp.patch
+#       +--!= PUBLISHED_NODE_VER --> pkg-fetch git history supplies candidates
 #
-# The FreeBSD patches are then appended to the selected pkg-fetch patch and
-# patch-package generates ONE final patch:
+#   Candidates are tried in order (exact, nearest lower, nearest higher),
+#   each COMBINED with the FreeBSD www/node<major>/files/patch-* files and
+#   really applied (patch -N -p1, default fuzz) to a pristine Node source
+#   tree. The first that applies cleanly wins.
 #
-#   extra-patch-pkg-fetch_patches_node.vFREEBSD_NODE_VER.patch
+# COMPOSITE NODE PATCH:
 #
-# Because FREEBSD_NODE_VER moves over time, the cleanout step removes any
-# previously committed extra-patch file for a DIFFERENT node version, both
-# from the working tree and from the git index.
+#   The selected pkg-fetch patch (verbatim, node/ paths) is followed by the
+#   FreeBSD patches (each ---/+++ path prefixed with node/). Both
+#   resolve at -p1 from the root of the extracted Node source tarball, so
+#   ONE file is produced:
+#
+#       extra-patch-node.vFREEBSD_NODE_VER.patch
+#
+#   and the port applies it with:
+#
+#       cd ${WRKDIR}/node-vX.Y.Z && patch -N -s -p1 -i .../extra-patch-node.vX.Y.Z.patch
+#
+#   The Node source tarball is verified against nodejs.org's SHASUMS256.txt
+#   before use, and the final patch is re-applied to a fresh extraction as a
+#   second gate.
+#
+# Because FREEBSD_NODE_VER moves over time, the cleanout step removes every
+# previously committed extra-patch file except the current one, from both
+# the working tree and the git index. That includes files using the retired
+# extra-patch-pkg-fetch_patches_node.v*.patch naming from the patch-package
+# era.
 #
 # The pkg-fetch HEAD SHA is recorded in build-info.txt so the generated cache
 # can always be traced back to the exact upstream pkg-fetch source used.
@@ -330,6 +351,14 @@ jobs:
           echo
           echo "Target versions:"
           echo "  FreeBSD node${NODE_MAJOR}: ${FREEBSD_NODE_VER}"
+
+          # Stage the published patch for the candidate search later, so the
+          # patch-generation step does not need to install @yao-pkg/pkg again.
+          STAGE="${RUNNER_TEMP}/pkg-fetch-published"
+          rm -rf "${STAGE}"
+          mkdir -p "${STAGE}"
+          cp "${PUBLISHED_PATCH}" "${STAGE}/"
+          echo "PUBLISHED_PATCH_FILE=${STAGE}/node.v${PUBLISHED_NODE_VER}.cpp.patch" >> "${GITHUB_ENV}"
 
           rm -rf /tmp/ver-probe
 
@@ -638,45 +667,180 @@ jobs:
           PATCH_EOF
 
       # ================================================================
-      # PKG-FETCH PATCH GENERATION
+      # COMPOSITE NODE SOURCE PATCH GENERATION
+      #
+      # Produces ONE patch, applied with `patch -p1` from the root of the
+      # extracted Node source tarball (node-vX.Y.Z/):
+      #
+      #   1. the selected pkg-fetch node.vX.Y.Z.cpp.patch, verbatim
+      #      (node/-prefixed git-style paths, which -p1 strips), followed by
+      #   2. every www/node<major>/files/patch-* from the FreeBSD ports
+      #      tree, with each ---/+++ path prefixed with node/ (which -p1
+      #      also strips).
+      #
+      # The pkg-fetch patch is chosen by trial-applying candidates (exact,
+      # then nearest lower, then nearest higher) together with the FreeBSD
+      # patches against the real Node source. Nothing under pkg-fetch is
+      # modified or regenerated any more: no patches.json edit, no
+      # patch-package, no npx.
       # ================================================================
 
-      - name: Generate pkg-fetch FreeBSD patch
+      - name: Generate composite Node source patch
         run: |
           set -e
+          export LC_ALL=C
 
           echo "========================================"
-          echo "GENERATING PKG-FETCH PATCH"
+          echo "GENERATING COMPOSITE NODE SOURCE PATCH"
           echo "========================================"
+
+          if [ ! -f "${PUBLISHED_PATCH_FILE}" ]; then
+            echo "ERROR: Published pkg-fetch patch was not staged:"
+            echo "  ${PUBLISHED_PATCH_FILE}"
+            exit 1
+          fi
 
           PATCH_WORKSPACE="${GITHUB_WORKSPACE}/patch-workspace"
           rm -rf "${PATCH_WORKSPACE}"
           mkdir -p "${PATCH_WORKSPACE}"
-          cd "${PATCH_WORKSPACE}"
-
-          echo "--- Installing published @yao-pkg/pkg ---"
-
-          npm install \
-            --cache "${NPM_CACHE}" \
-            --ignore-scripts \
-            patch-package \
-            "@yao-pkg/pkg@${YAO_PKG_VER}"
-
-          PKG_FETCH_DIR="${PATCH_WORKSPACE}/node_modules/@yao-pkg/pkg-fetch"
-          PUBLISHED_PATCH_DIR="${PKG_FETCH_DIR}/patches"
-          PUBLISHED_PATCH="${PUBLISHED_PATCH_DIR}/node.v${PUBLISHED_NODE_VER}.cpp.patch"
-
-          if [ ! -f "${PUBLISHED_PATCH}" ]; then
-            echo "ERROR: Published pkg-fetch does not contain:"
-            echo "  node.v${PUBLISHED_NODE_VER}.cpp.patch"
-            exit 1
-          fi
 
           echo
           echo "Version comparison:"
           echo "  FreeBSD target:      ${FREEBSD_NODE_VER}"
           echo "  Published pkg-fetch: ${PUBLISHED_NODE_VER}"
           echo "  pkg-fetch version:   ${PKG_FETCH_VER}"
+
+          # ------------------------------------------------------------
+          # Node source tarball, verified against nodejs.org's checksums.
+          # Downloaded once; every trial and the final verification
+          # extract fresh, pristine trees from this one file.
+          # ------------------------------------------------------------
+
+          NODE_TARBALL="node-v${FREEBSD_NODE_VER}.tar.gz"
+          NODE_DIST_URL="https://nodejs.org/dist/v${FREEBSD_NODE_VER}"
+          NODE_TARBALL_PATH="${PATCH_WORKSPACE}/${NODE_TARBALL}"
+
+          curl --fail --location --retry 3 --silent --show-error \
+            -o "${NODE_TARBALL_PATH}" \
+            "${NODE_DIST_URL}/${NODE_TARBALL}"
+
+          curl --fail --location --retry 3 --silent --show-error \
+            -o "${PATCH_WORKSPACE}/SHASUMS256.txt" \
+            "${NODE_DIST_URL}/SHASUMS256.txt"
+
+          EXPECTED_SHA=$(
+            awk -v f="${NODE_TARBALL}" '$2 == f { print $1 }' \
+              "${PATCH_WORKSPACE}/SHASUMS256.txt"
+          )
+          ACTUAL_SHA=$(sha256sum "${NODE_TARBALL_PATH}" | awk '{print $1}')
+
+          if [ -z "${EXPECTED_SHA}" ] || [ "${EXPECTED_SHA}" != "${ACTUAL_SHA}" ]; then
+            echo "ERROR: Node source tarball checksum mismatch."
+            echo "  Expected: ${EXPECTED_SHA:-<not listed in SHASUMS256.txt>}"
+            echo "  Actual:   ${ACTUAL_SHA}"
+            exit 1
+          fi
+
+          echo
+          echo "Node source: ${NODE_TARBALL}"
+          echo "  SHA256: ${ACTUAL_SHA} (matches nodejs.org SHASUMS256.txt)"
+
+          {
+            echo "NODE_TARBALL_PATH=${NODE_TARBALL_PATH}"
+            echo "NODE_TARBALL_SHA256=${ACTUAL_SHA}"
+          } >> "${GITHUB_ENV}"
+
+          # ------------------------------------------------------------
+          # Helpers
+          #
+          # extract_node <dir>
+          #   Fresh, pristine Node source tree under <dir>/node-vX.Y.Z.
+          #
+          # prefix_node_paths   (stdin -> stdout)
+          #   Prefix the ---/+++ file headers of a -p0 ports patch with
+          #   node/ so it applies at -p1. Only real file headers are
+          #   rewritten: hunk bodies are tracked by their @@ line counts,
+          #   so a removed line that merely begins with "-- " is never
+          #   mistaken for a header. /dev/null (new/deleted files) is left
+          #   alone.
+          #
+          # build_combined <pkg-fetch node patch> <output>
+          #   pkg-fetch patch (verbatim) + FreeBSD patches (prefixed).
+          #
+          # trial_apply <pkg-fetch node patch> <label>
+          #   REAL apply of the combined patch to a pristine tree, using
+          #   the same flags as the port: default fuzz, -N, -p1.
+          # ------------------------------------------------------------
+
+          extract_node() {
+            rm -rf "$1"
+            mkdir -p "$1"
+            tar -xzf "${NODE_TARBALL_PATH}" -C "$1"
+            test -d "$1/node-v${FREEBSD_NODE_VER}"
+          }
+
+          prefix_node_paths() {
+            awk '
+              BEGIN { old_left = 0; new_left = 0 }
+              {
+                if (old_left > 0 || new_left > 0) {
+                  c = substr($0, 1, 1)
+                  if (c == "+")       { new_left-- }
+                  else if (c == "-")  { old_left-- }
+                  else if (c == "\\") { }
+                  else                { old_left--; new_left-- }
+                  print
+                  next
+                }
+
+                if ($0 ~ /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/) {
+                  hdr = $0
+                  sub(/^@@ -/, "", hdr)
+                  split(hdr, parts, " ")
+                  o = parts[1]
+                  n = parts[2]
+                  sub(/^\+/, "", n)
+                  if (index(o, ",")) { split(o, oa, ","); old_left = oa[2] + 0 } else { old_left = 1 }
+                  if (index(n, ",")) { split(n, na, ","); new_left = na[2] + 0 } else { new_left = 1 }
+                  print
+                  next
+                }
+
+                if ($0 ~ /^--- / || $0 ~ /^\+\+\+ /) {
+                  tag  = substr($0, 1, 4)
+                  rest = substr($0, 5)
+                  if (rest ~ /^\/dev\/null/) { print; next }
+                  print tag "node/" rest
+                  next
+                }
+
+                print
+              }
+            '
+          }
+
+          build_combined() {
+            cp "$1" "$2"
+            # Make sure the pkg-fetch patch ends with a newline before
+            # the next patch is appended.
+            if [ -n "$(tail -c1 "$2")" ]; then
+              echo >> "$2"
+            fi
+            for patch_file in "${FREEBSD_PATCH_DIR}"/patch-*; do
+              [ -f "${patch_file}" ] || continue
+              prefix_node_paths < "${patch_file}" >> "$2"
+            done
+          }
+
+          trial_apply() {
+            _combined="${PATCH_WORKSPACE}/trial-$2.patch"
+            build_combined "$1" "${_combined}" || return 1
+            extract_node "${PATCH_WORKSPACE}/trial-tree" || return 1
+            (
+              cd "${PATCH_WORKSPACE}/trial-tree/node-v${FREEBSD_NODE_VER}"
+              patch --batch -N -p1 < "${_combined}"
+            ) > "${PATCH_WORKSPACE}/trial-$2.log" 2>&1
+          }
 
           # ------------------------------------------------------------
           # FreeBSD Node patches (needed BEFORE candidate selection,
@@ -712,33 +876,18 @@ jobs:
           find "${FREEBSD_PATCH_DIR}" -maxdepth 1 -type f -name 'patch-*' -printf '  %f\n' | sort
 
           # ------------------------------------------------------------
-          # Node source tree for trial application.
-          # ------------------------------------------------------------
-
-          TRIAL_DIR="${GITHUB_WORKSPACE}/node-patch-trial"
-          rm -rf "${TRIAL_DIR}"
-          mkdir -p "${TRIAL_DIR}"
-
-          NODE_TARBALL="node-v${FREEBSD_NODE_VER}.tar.gz"
-          curl --fail --location --retry 3 --silent --show-error \
-            -o "${TRIAL_DIR}/${NODE_TARBALL}" \
-            "https://nodejs.org/dist/v${FREEBSD_NODE_VER}/${NODE_TARBALL}"
-
-          tar -xzf "${TRIAL_DIR}/${NODE_TARBALL}" -C "${TRIAL_DIR}"
-          NODE_SOURCE_DIR="${TRIAL_DIR}/node-v${FREEBSD_NODE_VER}"
-
-          if [ ! -d "${NODE_SOURCE_DIR}" ]; then
-            echo "ERROR: Node source directory was not created: ${NODE_SOURCE_DIR}"
-            exit 1
-          fi
-
-          # ------------------------------------------------------------
-          # Preflight: FreeBSD patches alone against the target Node
-          # source. Independent of any pkg-fetch candidate.
+          # Preflight: FreeBSD patches alone, applied in order (as the
+          # ports framework does) to ONE pristine tree, so patches that
+          # touch the same file see each other's changes. Independent of
+          # any pkg-fetch candidate.
           # ------------------------------------------------------------
 
           echo
           echo "--- Preflight: FreeBSD patches vs Node ${FREEBSD_NODE_VER} ---"
+
+          PREFLIGHT_DIR="${PATCH_WORKSPACE}/preflight"
+          extract_node "${PREFLIGHT_DIR}"
+          PREFLIGHT_SRC="${PREFLIGHT_DIR}/node-v${FREEBSD_NODE_VER}"
 
           PREFLIGHT_FAILED=0
 
@@ -746,20 +895,23 @@ jobs:
             [ -f "${patch_file}" ] || continue
             name="${patch_file##*/}"
 
-            if ( cd "${NODE_SOURCE_DIR}" &&
-                 patch --dry-run --fuzz=0 -p0 < "${patch_file}" ) >/dev/null 2>&1
+            if ( cd "${PREFLIGHT_SRC}" &&
+                 patch --batch --dry-run --fuzz=0 -p0 < "${patch_file}" ) >/dev/null 2>&1
             then
               echo "  OK         ${name}"
-            elif ( cd "${NODE_SOURCE_DIR}" &&
-                   patch --dry-run -p0 < "${patch_file}" ) >/dev/null 2>&1
+            elif ( cd "${PREFLIGHT_SRC}" &&
+                   patch --batch --dry-run -p0 < "${patch_file}" ) >/dev/null 2>&1
             then
               echo "  OK (fuzz)  ${name}"
             else
               echo "  FAIL       ${name}"
-              ( cd "${NODE_SOURCE_DIR}" &&
-                patch --dry-run -p0 < "${patch_file}" ) 2>&1 | sed 's/^/      /' || true
+              ( cd "${PREFLIGHT_SRC}" &&
+                patch --batch --dry-run -p0 < "${patch_file}" ) 2>&1 | sed 's/^/      /' || true
               PREFLIGHT_FAILED=1
+              continue
             fi
+
+            ( cd "${PREFLIGHT_SRC}" && patch --batch -s -p0 < "${patch_file}" )
           done
 
           if [ "${PREFLIGHT_FAILED}" -ne 0 ]; then
@@ -769,33 +921,7 @@ jobs:
             exit 1
           fi
 
-          # ------------------------------------------------------------
-          # Helpers
-          #
-          # build_combined <pkg-fetch node patch> <output>
-          #   pkg-fetch patch + FreeBSD patches (paths prefixed with node/
-          #   so they apply at -p1 like the pkg-fetch patch does).
-          #
-          # trial_apply <pkg-fetch node patch> <label>
-          #   Strict (--fuzz=0) dry run of the combined patch against the
-          #   exact FreeBSD Node source.
-          # ------------------------------------------------------------
-
-          build_combined() {
-            cp "$1" "$2"
-            for patch_file in "${FREEBSD_PATCH_DIR}"/patch-*; do
-              [ -f "${patch_file}" ] || continue
-              sed 's#^--- #--- node/#g; s#^+++ #+++ node/#g' "${patch_file}" >> "$2"
-            done
-          }
-
-          trial_apply() {
-            build_combined "$1" "${PATCH_WORKSPACE}/trial.patch"
-            (
-              cd "${NODE_SOURCE_DIR}"
-              patch --dry-run -p1 < "${PATCH_WORKSPACE}/trial.patch"
-            ) > "${PATCH_WORKSPACE}/trial-$2.log" 2>&1
-          }
+          rm -rf "${PREFLIGHT_DIR}"
 
           # ------------------------------------------------------------
           # Gather candidate pkg-fetch patches for this Node major.
@@ -855,7 +981,7 @@ jobs:
             echo "WARNING: could not clone pkg-fetch history; using published patch only."
           fi
 
-          cp "${PUBLISHED_PATCH}" "${CAND_DIR}/${PUBLISHED_NODE_VER}.patch"
+          cp "${PUBLISHED_PATCH_FILE}" "${CAND_DIR}/${PUBLISHED_NODE_VER}.patch"
           echo "published (pkg-fetch ${PKG_FETCH_VER})" > "${CAND_DIR}/${PUBLISHED_NODE_VER}.commit"
 
           ALL_VERS=$(
@@ -888,11 +1014,12 @@ jobs:
           done
 
           # ------------------------------------------------------------
-          # Trial-apply each candidate; first clean one wins.
+          # Trial-apply each candidate (pkg-fetch patch + FreeBSD patches,
+          # exactly as they will ship); first clean apply wins.
           # ------------------------------------------------------------
 
           echo
-          echo "Trial-applying candidates (strict, --fuzz=0)..."
+          echo "Trial-applying candidates (patch -N -p1, default fuzz, as the port does)..."
 
           SELECTED_VER=""
 
@@ -912,7 +1039,7 @@ jobs:
             for log in "${PATCH_WORKSPACE}"/trial-*.log; do
               echo
               echo "--- ${log##*/} ---"
-              grep -B2 -E 'FAILED|can.t find' "${log}" || tail -n 15 "${log}"
+              grep -B2 -E 'FAILED|can.t find|Skipping' "${log}" || tail -n 15 "${log}"
             done
             exit 1
           fi
@@ -937,30 +1064,18 @@ jobs:
           echo "  Kind:         ${PKG_FETCH_PATCH_KIND}"
           echo "  Source:       ${PKG_FETCH_PATCH_COMMIT}"
 
-          # ------------------------------------------------------------
-          # Install the selected patch under the FreeBSD version's name
-          # and make sure patches.json maps the FreeBSD version to it.
-          # Existing patches.json entries are preserved.
-          # ------------------------------------------------------------
+          # Default fuzz (what the port uses) can accept a hunk whose
+          # context only loosely matches. Surface that instead of hiding it.
+          FUZZ_HUNKS=$(grep -c 'with fuzz' "${PATCH_WORKSPACE}/trial-${SELECTED_VER}.log" || true)
 
-          TARGET_PATCH="${PUBLISHED_PATCH_DIR}/node.v${FREEBSD_NODE_VER}.cpp.patch"
-          cp "${CAND_DIR}/${SELECTED_VER}.patch" "${TARGET_PATCH}"
+          echo
+          echo "Fuzz / offset notices from the winning trial:"
+          grep -E 'fuzz|offset' "${PATCH_WORKSPACE}/trial-${SELECTED_VER}.log" |
+            sed 's/^/  /' || true
 
-          node - "${PUBLISHED_PATCH_DIR}/patches.json" "${FREEBSD_NODE_VER}" <<'NODE_EOF'
-          const fs = require('fs');
-          const [file, ver] = process.argv.slice(2);
-          const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-          const key = `v${ver}`;
-          const name = `node.v${ver}.cpp.patch`;
-          const cur = data[key];
-          if (Array.isArray(cur) && cur.includes(name)) {
-            console.log(`patches.json already maps ${key} -> ${name}`);
-          } else {
-            data[key] = [name];
-            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
-            console.log(`patches.json: added ${key} -> ${name}`);
-          }
-          NODE_EOF
+          if [ "${FUZZ_HUNKS}" -gt 0 ]; then
+            echo "::warning::${FUZZ_HUNKS} hunk(s) in the composite Node patch applied only with fuzz; review them before trusting the resulting node binary."
+          fi
 
           if [ "${FREEBSD_NODE_VER}" = "${PUBLISHED_NODE_VER}" ]; then
             PKG_FETCH_LEAPFROG="no"
@@ -971,85 +1086,44 @@ jobs:
           fi
 
           # ------------------------------------------------------------
-          # Append FreeBSD patches to the target Node patch (in place).
+          # Write the final composite patch. The winning trial's combined
+          # file is regenerated from the same inputs, so what ships is
+          # exactly what was just applied.
           # ------------------------------------------------------------
 
-          build_combined "${TARGET_PATCH}" "${TARGET_PATCH}.freebsd"
-          mv "${TARGET_PATCH}.freebsd" "${TARGET_PATCH}"
+          EXTRA_PATCH_NAME="extra-patch-node.v${FREEBSD_NODE_VER}.patch"
+          FINAL_EXTRA_PATCH="${GITHUB_WORKSPACE}/${EXTRA_PATCH_NAME}"
 
-          # ------------------------------------------------------------
-          # Generate one patch-package patch containing ALL changes:
-          #
-          #   1. patches.json replacement, if leapfrogging
-          #   2. target Node patch addition, if leapfrogging
-          #   3. FreeBSD patches appended to target Node patch
-          #
-          # This intentionally avoids generating a separate leapfrog patch.
-          # The FreeBSD port therefore needs only one extra-patch file.
-          # ------------------------------------------------------------
-
-          echo
-          echo "--- Running patch-package ---"
-
-          rm -rf patches
-
-          npm_config_allow_remote=all npx patch-package "@yao-pkg/pkg-fetch"
-
-          PATCH_FILE=$(
-            find patches \
-              -maxdepth 1 \
-              -type f \
-              -name '@yao-pkg+pkg-fetch+*.patch' \
-              -print |
-            sort |
-            head -1
-          )
-
-          if [ -z "${PATCH_FILE}" ] || [ ! -f "${PATCH_FILE}" ]; then
-            echo "ERROR: patch-package did not produce a pkg-fetch patch."
-            echo
-            echo "Generated patches directory:"
-            find patches -maxdepth 2 -type f -print 2>/dev/null || true
-            exit 1
-          fi
-
-          FINAL_EXTRA_PATCH="${GITHUB_WORKSPACE}/extra-patch-pkg-fetch_patches_node.v${FREEBSD_NODE_VER}.patch"
-
-          # Convert patch-package's node_modules paths to the path used
-          # by the ONLYOFFICE yao-pkg source tree.
-          #
-          # Remove git-only diff/index lines because FreeBSD's patch(1)
-          # does not need them.
-          {
-            grep -v '^diff --git ' "${PATCH_FILE}" |
-            grep -v '^index ' |
-            sed \
-              's#^--- a/node_modules#--- yao-pkg/node_modules#g; s#^+++ b/node_modules#+++ yao-pkg/node_modules#g'
-          } > "${FINAL_EXTRA_PATCH}"
+          build_combined "${CAND_DIR}/${SELECTED_VER}.patch" "${FINAL_EXTRA_PATCH}"
 
           if [ ! -s "${FINAL_EXTRA_PATCH}" ]; then
-            echo "ERROR: Generated FreeBSD pkg-fetch patch is empty."
+            echo "ERROR: Generated composite Node patch is empty."
             exit 1
           fi
+
+          if ! cmp -s "${FINAL_EXTRA_PATCH}" "${PATCH_WORKSPACE}/trial-${SELECTED_VER}.patch"; then
+            echo "ERROR: Final patch differs from the patch that was trial-applied."
+            exit 1
+          fi
+
+          # The port applies this with the system patch(1). Warn about git
+          # extended-header features that are less portable than plain
+          # unified diffs.
+          if grep -qE '^(GIT binary patch|rename from |copy from )' "${FINAL_EXTRA_PATCH}"; then
+            echo "::warning::Composite patch contains git rename/copy/binary records; confirm FreeBSD patch(1) handles them."
+          fi
+
+          PATCHED_FILE_COUNT=$(grep -c '^+++ ' "${FINAL_EXTRA_PATCH}" || true)
+
+          rm -rf "${PATCH_WORKSPACE}/trial-tree"
 
           echo
           echo "Generated:"
           echo "  ${FINAL_EXTRA_PATCH}"
+          echo "  $(wc -l < "${FINAL_EXTRA_PATCH}") lines, ${PATCHED_FILE_COUNT} file headers"
 
           # ------------------------------------------------------------
-          # Verify the generated patch's target Node patch content.
-          # ------------------------------------------------------------
-
-          GENERATED_TARGET_PATCH="${PKG_FETCH_DIR}/patches/node.v${FREEBSD_NODE_VER}.cpp.patch"
-
-          if [ ! -f "${GENERATED_TARGET_PATCH}" ]; then
-            echo "ERROR: Final pkg-fetch tree does not contain:"
-            echo "  ${GENERATED_TARGET_PATCH}"
-            exit 1
-          fi
-
-          # ------------------------------------------------------------
-          # Record metadata for the release tarball and later validation.
+          # Record metadata for the release tarball and later steps.
           # ------------------------------------------------------------
 
           {
@@ -1063,10 +1137,14 @@ jobs:
             echo "PKG_FETCH_PATCH_KIND=${PKG_FETCH_PATCH_KIND}"
             echo "PKG_FETCH_PATCH_COMMIT=${PKG_FETCH_PATCH_COMMIT}"
             echo "FREEBSD_PATCH_COUNT=${FREEBSD_PATCH_COUNT}"
+            echo "NODE_TARBALL_SHA256=${ACTUAL_SHA}"
+            echo "FUZZ_HUNKS=${FUZZ_HUNKS}"
+            echo "EXTRA_PATCH_NAME=${EXTRA_PATCH_NAME}"
           } > "${GITHUB_WORKSPACE}/pkg-fetch-build-info.txt"
 
           # Export for later steps (release notes, build-info.txt).
           {
+            echo "FREEBSD_PATCH_DIR=${FREEBSD_PATCH_DIR}"
             echo "PKG_FETCH_BASELINE=${PKG_FETCH_BASELINE}"
             echo "PKG_FETCH_LEAPFROG=${PKG_FETCH_LEAPFROG}"
             echo "PKG_FETCH_HEAD_SHA=${PKG_FETCH_HEAD_SHA}"
@@ -1074,12 +1152,13 @@ jobs:
             echo "PKG_FETCH_PATCH_KIND=${PKG_FETCH_PATCH_KIND}"
             echo "PKG_FETCH_PATCH_COMMIT=${PKG_FETCH_PATCH_COMMIT}"
             echo "FREEBSD_PATCH_COUNT=${FREEBSD_PATCH_COUNT}"
-            echo "EXTRA_PATCH_NAME=extra-patch-pkg-fetch_patches_node.v${FREEBSD_NODE_VER}.patch"
+            echo "FUZZ_HUNKS=${FUZZ_HUNKS}"
+            echo "EXTRA_PATCH_NAME=${EXTRA_PATCH_NAME}"
           } >> "${GITHUB_ENV}"
 
           echo
           echo "========================================"
-          echo "PKG-FETCH PATCH GENERATION COMPLETE"
+          echo "COMPOSITE NODE PATCH GENERATION COMPLETE"
           echo "========================================"
           echo "FreeBSD Node:       ${FREEBSD_NODE_VER}"
           echo "Published Node:     ${PUBLISHED_NODE_VER}"
@@ -1090,44 +1169,40 @@ jobs:
           echo "pkg-fetch patch from:  Node ${SELECTED_VER} (${PKG_FETCH_PATCH_KIND})"
           echo "pkg-fetch patch src:   ${PKG_FETCH_PATCH_COMMIT}"
           echo "FreeBSD patches:    ${FREEBSD_PATCH_COUNT}"
+          echo "Output:             ${EXTRA_PATCH_NAME}"
 
       # ================================================================
-      # VERIFY FINAL PKG-FETCH PATCH AGAINST NODE SOURCE
+      # VERIFY THE SHIPPED PATCH AGAINST PRISTINE NODE SOURCE
+      #
+      # Second gate: applies the actual file that will be committed and
+      # released to a fresh extraction of the Node tarball, using the
+      # same command line the port's Makefile uses.
       # ================================================================
 
-      - name: Verify pkg-fetch patch against Node source
+      - name: Verify composite patch against Node source
         run: |
           set -e
 
           echo "========================================"
-          echo "VERIFYING PKG-FETCH PATCH"
+          echo "VERIFYING COMPOSITE NODE PATCH"
           echo "========================================"
 
+          PATCH_FILE="${GITHUB_WORKSPACE}/${EXTRA_PATCH_NAME}"
+
+          if [ ! -s "${PATCH_FILE}" ]; then
+            echo "ERROR: Cannot find composite patch:"
+            echo "  ${PATCH_FILE}"
+            exit 1
+          fi
+
           VERIFY_DIR="${GITHUB_WORKSPACE}/node-patch-verify"
-
           rm -rf "${VERIFY_DIR}"
-          mkdir -p "${VERIFY_DIR}"
+          mkdir -p "${VERIFY_DIR}/pristine" "${VERIFY_DIR}/patched"
 
-          cd "${VERIFY_DIR}"
+          tar -xzf "${NODE_TARBALL_PATH}" -C "${VERIFY_DIR}/pristine"
+          tar -xzf "${NODE_TARBALL_PATH}" -C "${VERIFY_DIR}/patched"
 
-          NODE_TARBALL="node-v${FREEBSD_NODE_VER}.tar.gz"
-          NODE_URL="https://nodejs.org/dist/v${FREEBSD_NODE_VER}/${NODE_TARBALL}"
-
-          echo "Downloading:"
-          echo "  ${NODE_URL}"
-
-          curl \
-            --fail \
-            --location \
-            --retry 3 \
-            --silent \
-            --show-error \
-            -o "${NODE_TARBALL}" \
-            "${NODE_URL}"
-
-          tar -xzf "${NODE_TARBALL}"
-
-          NODE_SOURCE_DIR="${VERIFY_DIR}/node-v${FREEBSD_NODE_VER}"
+          NODE_SOURCE_DIR="${VERIFY_DIR}/patched/node-v${FREEBSD_NODE_VER}"
 
           if [ ! -d "${NODE_SOURCE_DIR}" ]; then
             echo "ERROR: Node source directory was not created:"
@@ -1135,26 +1210,32 @@ jobs:
             exit 1
           fi
 
-          TARGET_PATCH="${GITHUB_WORKSPACE}/patch-workspace/node_modules/@yao-pkg/pkg-fetch/patches/node.v${FREEBSD_NODE_VER}.cpp.patch"
+          echo "Applying (same flags as the port): patch -N -s -p1 -i ${EXTRA_PATCH_NAME}"
 
-          if [ ! -f "${TARGET_PATCH}" ]; then
-            echo "ERROR: Cannot find final target patch:"
-            echo "  ${TARGET_PATCH}"
+          ( cd "${NODE_SOURCE_DIR}" && patch --batch -N -s -p1 -i "${PATCH_FILE}" )
+
+          REJECTS=$(find "${NODE_SOURCE_DIR}" -name '*.rej' | wc -l)
+          if [ "${REJECTS}" -ne 0 ]; then
+            echo "ERROR: ${REJECTS} reject file(s) after applying the patch:"
+            find "${NODE_SOURCE_DIR}" -name '*.rej'
             exit 1
           fi
 
+          CHANGED=$(
+            diff -rq \
+              "${VERIFY_DIR}/pristine/node-v${FREEBSD_NODE_VER}" \
+              "${NODE_SOURCE_DIR}" | wc -l || true
+          )
+
+          if [ "${CHANGED}" -eq 0 ]; then
+            echo "ERROR: Patch applied but changed no files."
+            exit 1
+          fi
+
+          rm -rf "${VERIFY_DIR}"
+
           echo
-          echo "Running patch --dry-run..."
-
-          cd "${NODE_SOURCE_DIR}"
-
-          patch \
-            --dry-run \
-            -p1 \
-            < "${TARGET_PATCH}"
-
-          echo
-          echo "Final pkg-fetch patch applies cleanly to Node ${FREEBSD_NODE_VER}."
+          echo "Composite patch applies cleanly to Node ${FREEBSD_NODE_VER} and changes ${CHANGED} file(s)."
 
       # ================================================================
       # PHASE 1: GENERATE PACKAGE-LOCK FILES
@@ -2172,6 +2253,7 @@ jobs:
           echo "  Leapfrog:           ${PKG_FETCH_LEAPFROG}"
           echo "  HEAD SHA:           ${PKG_FETCH_HEAD_SHA:-N/A}"
           echo "  FreeBSD patches:    ${FREEBSD_PATCH_COUNT}"
+          echo "  Composite patch:    ${EXTRA_PATCH_NAME}"
 
           echo
           echo "Approved lifecycle scripts:"
@@ -2187,9 +2269,11 @@ jobs:
       #
       # Two distinct classes of stale artifact:
       #
-      #   1. shrinkwrap-era metadata, obsolete under npm 12
-      #   2. version-stamped metadata whose version has moved, most
-      #      importantly extra-patch-pkg-fetch_patches_node.vX.Y.Z.patch
+      #   1. obsolete-scheme metadata: shrinkwrap-era files (npm 12), and
+      #      every extra-patch-pkg-fetch_patches_node.v*.patch from the
+      #      patch-package era
+      #   2. version-stamped metadata whose version has moved, i.e. any
+      #      extra-patch-node.vX.Y.Z.patch other than the current one
       #
       # Both are removed from the working tree AND from the git index so
       # that the commit below records the deletion.
@@ -2203,28 +2287,31 @@ jobs:
           echo "CLEANING OBSOLETE / STALE ARTIFACTS"
           echo "========================================"
 
-          CURRENT_EXTRA_PATCH="extra-patch-pkg-fetch_patches_node.v${FREEBSD_NODE_VER}.patch"
+          CURRENT_EXTRA_PATCH="${EXTRA_PATCH_NAME}"
 
           # ------------------------------------------------------------
-          # 1. Stale pkg-fetch extra-patch files (previous Node versions)
+          # 1. Stale extra-patch files: every extra-patch-*.patch that is
+          #    not the current composite Node patch. This covers both
+          #      - extra-patch-node.v<older version>.patch, and
+          #      - the retired extra-patch-pkg-fetch_patches_node.v*.patch
+          #        naming (ANY version, including the current one, since
+          #        the patch-package scheme no longer exists).
           # ------------------------------------------------------------
 
           echo
-          echo "--- Stale pkg-fetch extra-patch files ---"
+          echo "--- Stale extra-patch files ---"
           echo "Keeping: ${CURRENT_EXTRA_PATCH}"
 
           find . \
             -maxdepth 1 \
             -type f \
-            -name 'extra-patch-pkg-fetch_patches_node.v*.patch' \
+            -name 'extra-patch-*.patch' \
             ! -name "${CURRENT_EXTRA_PATCH}" \
             -print \
             -delete
 
           # Remove them from the index too, without touching the current one.
-          for tracked in $(
-            git ls-files 'extra-patch-pkg-fetch_patches_node.v*.patch'
-          ); do
+          for tracked in $(git ls-files 'extra-patch-*.patch'); do
             if [ "${tracked}" != "${CURRENT_EXTRA_PATCH}" ]; then
               echo "git rm: ${tracked}"
               git rm --quiet --ignore-unmatch "${tracked}"
@@ -2234,6 +2321,9 @@ jobs:
           # Very old naming convention from the July workflow.
           rm -f ./*.cpp.patch
           git rm --quiet --ignore-unmatch '*.cpp.patch' || true
+
+          # Scratch/trace files from patch generation; never committed.
+          rm -f pkg-fetch-build-info.txt
 
           # ------------------------------------------------------------
           # 2. Obsolete shrinkwrap metadata (npm 12 ignores it)
@@ -2348,9 +2438,11 @@ jobs:
             "${NPM_CACHE}/_cacache" \
             "${DIR_NAME}/_cacache"
 
-          # The single pkg-fetch extra-patch for this Node version.
+          # The single composite Node source patch for this Node version
+          # (pkg-fetch patch + FreeBSD www/node patches); applies with
+          # `patch -p1` at the root of the extracted Node source tarball.
           cp -a \
-            "extra-patch-pkg-fetch_patches_node.v${FREEBSD_NODE_VER}.patch" \
+            "${EXTRA_PATCH_NAME}" \
             "${DIR_NAME}/"
 
           # package-lock.json + package.json trees for the ordinary
@@ -2387,6 +2479,9 @@ jobs:
             echo "pkg-fetch patch from:  Node ${PKG_FETCH_PATCH_VER} (${PKG_FETCH_PATCH_KIND})"
             echo "pkg-fetch patch src:   ${PKG_FETCH_PATCH_COMMIT}"
             echo "FreeBSD patches:     ${FREEBSD_PATCH_COUNT}"
+            echo "Composite patch:     ${EXTRA_PATCH_NAME} (apply with patch -p1 at the Node source root)"
+            echo "Node tarball SHA256: ${NODE_TARBALL_SHA256} (node-v${FREEBSD_NODE_VER}.tar.gz)"
+            echo "Hunks applied w/fuzz: ${FUZZ_HUNKS}"
             echo "Lockfile format:     package-lock.json (lockfile-version 3)"
             echo "Built from:          ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
           } > "${DIR_NAME}/build-info.txt"
@@ -2497,7 +2592,7 @@ jobs:
           git config user.email "actions@github.com"
 
           git add \
-            "extra-patch-pkg-fetch_patches_node.v${FREEBSD_NODE_VER}.patch" \
+            "${EXTRA_PATCH_NAME}" \
             package-locks \
             npm-allow-scripts.txt \
             yao-pkg-package-aarch64.json \
@@ -2579,6 +2674,9 @@ jobs:
             echo "| pkg-fetch patch source | \`Node ${PKG_FETCH_PATCH_VER} (${PKG_FETCH_PATCH_KIND})\` |"
             echo "| pkg-fetch patch commit | \`${PKG_FETCH_PATCH_COMMIT}\` |"
             echo "| FreeBSD node patches | \`${FREEBSD_PATCH_COUNT}\` |"
+            echo "| Composite Node patch | \`${EXTRA_PATCH_NAME}\` (\`patch -p1\` at the Node source root) |"
+            echo "| Node source SHA256 | \`${NODE_TARBALL_SHA256}\` (\`node-v${FREEBSD_NODE_VER}.tar.gz\`) |"
+            echo "| Hunks applied with fuzz | \`${FUZZ_HUNKS}\` |"
             echo
             echo "## SDKJS / Marketplace plugin assets"
             echo
