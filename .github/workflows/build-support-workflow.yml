@@ -145,7 +145,7 @@ on:
       yao_pkg_ver:
         description: '@yao-pkg/pkg version (e.g. 6.22.0)'
         required: true
-        default: '6.26.2'
+        default: '6.26.3'
       publish_release:
         description: 'Create tag + GitHub release (uncheck for metadata-only dev runs)'
         type: boolean
@@ -165,7 +165,7 @@ env:
         || github.ref_name }}
   NODE_MAJOR:  "${{ github.event.inputs.node_major  || '26' }}"
   NPM_VER:     "${{ github.event.inputs.npm_version || '12.2.3' }}"
-  YAO_PKG_VER: "${{ github.event.inputs.yao_pkg_ver || '6.26.2' }}"
+  YAO_PKG_VER: "${{ github.event.inputs.yao_pkg_ver || '6.26.3' }}"
   NPM_CACHE:   "${{ github.workspace }}/npm-cache"
   TEMP_CACHE:  "${{ github.workspace }}/temp-cache"
 
