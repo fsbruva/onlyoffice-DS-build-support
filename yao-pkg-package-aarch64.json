@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "dependencies": {
-    "@yao-pkg/pkg": "^6.26.2"
+    "@yao-pkg/pkg": "^6.26.3"
   },
   "allowScripts": {
     "esbuild@0.28.2": true

@@ -8,7 +8,7 @@
       "name": "yao-pkg-seed",
       "version": "1.0.0",
       "dependencies": {
-        "@yao-pkg/pkg": "^6.26.2"
+        "@yao-pkg/pkg": "^6.26.3"
       }
     },
     "node_modules/@babel/code-frame": {
@@ -26,13 +26,13 @@
       }
     },
     "node_modules/@babel/generator": {
-      "version": "7.29.17",
-      "resolved": "https://registry.npmjs.org/@babel/generator/-/generator-7.29.17.tgz",
-      "integrity": "sha512-xjNUVINWex7s4U0vESYwa8ChCBnmvhCQ6nkAdnhM8WYPlhXvU9D9fPurOSYQLV4FwcNXacDkN/MWIPNHsTI2OA==",
+      "version": "7.29.19",
+      "resolved": "https://registry.npmjs.org/@babel/generator/-/generator-7.29.19.tgz",
+      "integrity": "sha512-P2hbWVD3zUH/mqEj1AfNmyVcyWsSlTP1UyEIY9rd1fGjtapJR07DHIOvAGvDsgownmx/TUGK47MB1hbl3hIf7g==",
       "license": "MIT",
       "dependencies": {
-        "@babel/parser": "^7.29.17",
-        "@babel/types": "^7.29.17",
+        "@babel/parser": "^7.29.19",
+        "@babel/types": "^7.29.18",
         "@jridgewell/gen-mapping": "^0.3.12",
         "@jridgewell/trace-mapping": "^0.3.28",
         "jsesc": "^3.0.2"
@@ -69,12 +69,12 @@
       }
     },
     "node_modules/@babel/parser": {
-      "version": "7.29.17",
-      "resolved": "https://registry.npmjs.org/@babel/parser/-/parser-7.29.17.tgz",
-      "integrity": "sha512-I+0olVqWMm9bimQJc/5B3jn1nivNDXtnMtDVs07XdHzZLcWa2N/mlCTPmAsQg95QcKoXSuFD2Yz4fwdtoyk7DQ==",
+      "version": "7.29.19",
+      "resolved": "https://registry.npmjs.org/@babel/parser/-/parser-7.29.19.tgz",
+      "integrity": "sha512-zLFoY8ICIT25yZLAN+y6TwE6B2tCqS0N68EKlsIIaF+7l2uYt10aytozcrz8rd3NIyYSJmDPw1cGmsHj0ePprg==",
       "license": "MIT",
       "dependencies": {
-        "@babel/types": "^7.29.17"
+        "@babel/types": "^7.29.18"
       },
       "bin": {
         "parser": "bin/babel-parser.js"
@@ -98,17 +98,17 @@
       }
     },
     "node_modules/@babel/traverse": {
-      "version": "7.29.17",
-      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.17.tgz",
-      "integrity": "sha512-q+CnfQcmNfDdOUARkt9FWtdR0HPOCcyQBj1Z7l2SOpFIfUB/XI3dXS0B5UOlZWwQCun80xVhgcv4ip6w128u9g==",
+      "version": "7.29.18",
+      "resolved": "https://registry.npmjs.org/@babel/traverse/-/traverse-7.29.18.tgz",
+      "integrity": "sha512-4d9bEGBJqWmJAih7+fkSQQIzcnmzhXhk4Y7s3iBNj+EMBN/IkmX//3wa0HG0hH4vzf0oJfbqg0FWCmVn7rTFAQ==",
       "license": "MIT",
       "dependencies": {
         "@babel/code-frame": "^7.29.17",
         "@babel/generator": "^7.29.17",
         "@babel/helper-globals": "^7.29.17",
-        "@babel/parser": "^7.29.17",
+        "@babel/parser": "^7.29.18",
         "@babel/template": "^7.29.17",
-        "@babel/types": "^7.29.17",
+        "@babel/types": "^7.29.18",
         "debug": "^4.3.1"
       },
       "engines": {
@@ -116,9 +116,9 @@
       }
     },
     "node_modules/@babel/types": {
-      "version": "7.29.17",
-      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.17.tgz",
-      "integrity": "sha512-kzo3lZUbI0gARA4QvhmOTH/aws2SrZ880ECQRIjPPSrdfBM0bZCkj1U7UN2fB0GNeXayqCiLVXa2+1jAhn377Q==",
+      "version": "7.29.18",
+      "resolved": "https://registry.npmjs.org/@babel/types/-/types-7.29.18.tgz",
+      "integrity": "sha512-mE7CnaDw8d6YZeACu9N6OVAI/XJ0G4QmWGBfQ0jC+1UOvZheAwPeygLhDZ1sCce9lR4q/NuCfa4r6Jqs86Mgcg==",
       "license": "MIT",
       "dependencies": {
         "@babel/helper-string-parser": "^7.29.17",
@@ -601,9 +601,9 @@
       }
     },
     "node_modules/@yao-pkg/pkg": {
-      "version": "6.26.2",
-      "resolved": "https://registry.npmjs.org/@yao-pkg/pkg/-/pkg-6.26.2.tgz",
-      "integrity": "sha512-kB1v5n6fjDqsSlO2nMBNPcbBqjfq574o1Hq/Zras4473A+DdhJxEPgVRjNMBCGW6etgM6epKq9XRZcTrHZBhyA==",
+      "version": "6.26.3",
+      "resolved": "https://registry.npmjs.org/@yao-pkg/pkg/-/pkg-6.26.3.tgz",
+      "integrity": "sha512-yvQc9ZwghrsoTiRCzHYS/6H17Gc6c6tRZEi5tbmHePW2Sb6X6+QmRd3V855kTe3OXpkJSa5IQKka0CxlNah5og==",
       "license": "MIT",
       "dependencies": {
         "@babel/generator": "^7.23.0",
@@ -611,7 +611,7 @@
         "@babel/traverse": "^7.23.0",
         "@babel/types": "^7.23.0",
         "@roberts_lando/vfs": "^0.4.0",
-        "@yao-pkg/pkg-fetch": "3.6.9",
+        "@yao-pkg/pkg-fetch": "3.6.10",
         "esbuild": "^0.28.1",
         "into-stream": "^9.1.0",
         "multistream": "^4.1.0",
@@ -634,9 +634,9 @@
       }
     },
     "node_modules/@yao-pkg/pkg-fetch": {
-      "version": "3.6.9",
-      "resolved": "https://registry.npmjs.org/@yao-pkg/pkg-fetch/-/pkg-fetch-3.6.9.tgz",
-      "integrity": "sha512-pfMBTblvr5IGNukH0JbGia+Rjl48Q7mAuPuP8zMU1aJHTdKAH+j3rzlWnQ8KS0Cpy1JKeKkg5nFSJ5J3EvcMAg==",
+      "version": "3.6.10",
+      "resolved": "https://registry.npmjs.org/@yao-pkg/pkg-fetch/-/pkg-fetch-3.6.10.tgz",
+      "integrity": "sha512-9c0RWpIwvzMMlx6LMqpVEWKbaVVoaIVlNv561tpA/7kLdvErGVLcVBSXnUc4cp4nFtkfMAozn1pTjdmgERoH5Q==",
       "license": "MIT",
       "dependencies": {
         "picocolors": "^1.1.0",
@@ -712,9 +712,9 @@
       }
     },
     "node_modules/bare-fs": {
-      "version": "4.8.8",
-      "resolved": "https://registry.npmjs.org/bare-fs/-/bare-fs-4.8.8.tgz",
-      "integrity": "sha512-T98Fau5GoDAgsg4nansBou+tJrDEb5Ros1x4IxEcfnYQqTk+mLA6GAh+lxfCcNo3mtGxIQ8eWPD4K/Wr6dIqmg==",
+      "version": "4.10.0",
+      "resolved": "https://registry.npmjs.org/bare-fs/-/bare-fs-4.10.0.tgz",
+      "integrity": "sha512-ETg4YPgkd8qKr3cgtcMMTgz0+Fk2szCuRpCnyKSfHKx8KsRwJrwMBNXkq80OU6o80O4o9iFe7+TYsAhB3UlaVw==",
       "license": "Apache-2.0",
       "dependencies": {
         "bare-events": "^2.5.4",
