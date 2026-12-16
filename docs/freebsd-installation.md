@@ -4,7 +4,7 @@ This guide covers the installation and initial configuration of ONLYOFFICE Docs 
 
 It includes service configuration, nginx integration, secure-link configuration, Nextcloud integration, JWT authentication, network configuration, and security recommendations.
 
-This document assumes a default installation, with PREFIX=/usr/local. If using a custom PREFIX, then adjust this guidance accordingly.
+This document assumes a default installation, with `PREFIX=/usr/local`. If using a custom `PREFIX`, adjust the paths in this guide accordingly.
 
 ## 1. Configuration files
 
@@ -18,7 +18,7 @@ The `local.json` file contains local configuration overrides. Default configurat
 
 **Do not edit `default.json` directly.** It is managed by the package and may be replaced during an upgrade. Put local configuration changes in `local.json` instead.
 
-The port also installs a `local.json.sample` file as a reference for the initial configuration.
+The port also installs a `local.json.sample` file as a reference for the initial configuration. Its structure reflects the configuration sections and settings supplied by the port.
 
 Other configuration files are installed under:
 
@@ -143,13 +143,22 @@ If you need to disable static gzip permanently, remove the `gzip_static` directi
 
 ONLYOFFICE uses a shared secure-link secret to validate secure links between its application services and nginx.
 
-The filesystem storage secure-link secret is configured in:
+The filesystem storage secure-link secret is configured at:
 
 ```text
-services.fs.secretString
+storage.fs.secretString
 ```
 
-within the `storage` configuration section of `local.json`.
+within the `storage` configuration section of `local.json`:
+
+```json
+"storage": {
+  "name": "storage-fs",
+  "fs": {
+    "secretString": "verysecretstring"
+  }
+}
+```
 
 The corresponding nginx configurations use the `secure_link_secret` directive.
 
@@ -208,33 +217,9 @@ Edit:
 /usr/local/etc/onlyoffice/documentserver/local.json
 ```
 
-Locate the following section:
+The relevant configuration is under `services.CoAuthoring`.
 
-```json
-"services": {
-  "CoAuthoring": {
-    "token": {
-      "enable": {
-        "request": {
-          "inbox": false,
-          "outbox": false
-        },
-        "browser": false
-      },
-```
-
-Change all three values from `false` to `true`:
-
-```json
-"token": {
-  "enable": {
-    "request": {
-      "inbox": true,
-      "outbox": true
-    },
-    "browser": true
-  },
-```
+#### Generate and configure the JWT secret
 
 Generate a strong JWT secret:
 
@@ -244,28 +229,75 @@ openssl rand -base64 48
 
 Base64 encoding avoids potential problems with JSON and PHP character escaping.
 
-Next, locate the `services.CoAuthoring.secret` section in `local.json`:
+Locate the `services.CoAuthoring.secret` section in `local.json`:
 
 ```json
-"secret": {
-  "browser": {
-    "string": "JWTsecretstring"
-  },
-  "inbox": {
-    "string": "JWTsecretstring"
-  },
-  "outbox": {
-    "string": "JWTsecretstring"
-  },
-  "session": {
-    "string": "JWTsecretstring"
-  }
-}
+"services": {
+  "CoAuthoring": {
+    "server": {
+      "host": ""
+    },
+    "secret": {
+      "browser": {
+        "string": "JWTsecretstring"
+      },
+      "inbox": {
+        "string": "JWTsecretstring"
+      },
+      "outbox": {
+        "string": "JWTsecretstring"
+      },
+      "session": {
+        "string": "JWTsecretstring"
+      }
+    },
 ```
 
 Replace **all four** occurrences of `JWTsecretstring` with the same generated secret.
 
 The resulting configuration must use the identical secret for browser, inbox, outbox, and session authentication.
+
+#### Enable JWT authentication
+
+In the same `services.CoAuthoring` section, locate the `token.enable` settings:
+
+```json
+"token": {
+  "enable": {
+    "browser": false,
+    "request": {
+      "inbox": false,
+      "outbox": false
+    }
+  },
+  "inbox": {
+    "header": "Authorization"
+  },
+  "outbox": {
+    "header": "Authorization"
+  }
+}
+```
+
+Change all three `false` values to `true`:
+
+```json
+"token": {
+  "enable": {
+    "browser": true,
+    "request": {
+      "inbox": true,
+      "outbox": true
+    }
+  },
+  "inbox": {
+    "header": "Authorization"
+  },
+  "outbox": {
+    "header": "Authorization"
+  }
+}
+```
 
 Save `local.json` and restart ONLYOFFICE:
 
@@ -289,6 +321,7 @@ The following configuration sections contain passwords used by the OpenPGP-based
 
 ```json
 "openpgpjs": {
+  "_comment": "...#openpgp-protocol",
   "encrypt": {
     "passwords": ["PGPguardsecretstring"]
   },
@@ -306,6 +339,7 @@ The following configuration contains the secret used by the AES-256-GCM encrypti
 
 ```json
 "aesEncrypt": {
+  "_comment": "...#aes-256-gcm-algorithm",
   "secret": "docpasswordsecretstring"
 }
 ```
@@ -380,25 +414,35 @@ By default, ONLYOFFICE services may listen on wildcard addresses. Administrators
 
 The docservice listens on port `8000` by default.
 
-To restrict its bind address, edit `local.json` and locate:
+Its bind address is configured through `services.CoAuthoring.server.host` in `local.json`:
 
-```text
-services.CoAuthoring.server.host
+```json
+"services": {
+  "CoAuthoring": {
+    "server": {
+      "host": ""
+    }
+  }
+}
 ```
 
 Set the `host` value to an appropriate IPv4 or IPv6 address, for example:
 
 ```json
-"host": "127.0.0.1"
+"server": {
+  "host": "127.0.0.1"
+}
 ```
 
-Other examples include:
+Another example is IPv6 loopback:
 
 ```json
-"host": "::1"
+"server": {
+  "host": "::1"
+}
 ```
 
-or a specific LAN address.
+You can also specify a particular LAN address.
 
 Leaving the value empty (`""`) retains the default wildcard/dual-stack binding behavior.
 
